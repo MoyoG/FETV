@@ -137,7 +137,7 @@ This dataset is intended for research and development in:
 
 ## Evaluation
 
-The evaluator aligns prediction rows to ground truth by `clip_name` when both files contain unique clip names. Identifier fields such as `clip_name`, `video_id`, `clip_export_name`, `start_time`, and `end_time` are used for matching or provenance only and are not scored.
+The evaluator aligns prediction rows to ground truth by `clip_name` when both files contain unique clip names. Submissions must include one row for every ground-truth clip; incomplete submissions are rejected before scoring. Identifier fields such as `clip_name`, `video_id`, `clip_export_name`, `start_time`, and `end_time` are used for matching or provenance only and are not scored.
 
 ### Installation
 

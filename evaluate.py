@@ -156,6 +156,7 @@ def _has_unique_clip_names(rows: list[dict]) -> bool:
 def _align_by_clip_name(gt_rows: list[dict], sub_rows: list[dict]) -> tuple[list[dict], list[dict]]:
     """
     Align rows by clip_name when both files provide unique clip names.
+    Reject incomplete submissions instead of scoring only their matching subset.
     Falls back to the existing order-based behavior otherwise.
     """
     if not (_has_unique_clip_names(gt_rows) and _has_unique_clip_names(sub_rows)):
@@ -174,11 +175,21 @@ def _align_by_clip_name(gt_rows: list[dict], sub_rows: list[dict]) -> tuple[list
         aligned_gt.append(gt_row)
         aligned_sub.append(sub_row)
 
+    if missing:
+        preview = ", ".join(missing[:10])
+        suffix = "..." if len(missing) > 10 else ""
+        raise ValueError(
+            f"Incomplete submission: missing {len(missing)} ground-truth clip(s): "
+            f"{preview}{suffix}"
+        )
+
     extra = sorted(set(sub_by_clip) - {str(row["clip_name"]).strip() for row in gt_rows})
-    if missing or extra:
+    if extra:
+        preview = ", ".join(extra[:10])
+        suffix = "..." if len(extra) > 10 else ""
         print(
-            f"⚠  Warning: clip_name alignment skipped {len(missing)} missing ground-truth clips "
-            f"and {len(extra)} extra submission clips.",
+            f"⚠  Warning: ignoring {len(extra)} extra submission clip(s): "
+            f"{preview}{suffix}",
             file=sys.stderr,
         )
     return aligned_gt, aligned_sub
@@ -229,15 +240,15 @@ def evaluate(groundtruth_path: str, submission_path: str) -> dict:
     _warn_on_nonstandard_clip_names(sub_violations, "submission")
     gt_violations, sub_violations = _align_by_clip_name(gt_violations, sub_violations)
     if len(gt_violations) != len(sub_violations):
-        print(
-            f"⚠  Warning: Ground truth has {len(gt_violations)} violations "
-            f"but submission has {len(sub_violations)}. "
-            f"Evaluating only the first {min(len(gt_violations), len(sub_violations))} entries.",
-            file=sys.stderr,
+        if len(sub_violations) < len(gt_violations):
+            raise ValueError(
+                f"Incomplete submission: ground truth has {len(gt_violations)} violation row(s) "
+                f"but submission has {len(sub_violations)}."
+            )
+        raise ValueError(
+            f"Submission row count mismatch: ground truth has {len(gt_violations)} violation row(s) "
+            f"but submission has {len(sub_violations)}."
         )
-    n = min(len(gt_violations), len(sub_violations))
-    gt_violations = gt_violations[:n]
-    sub_violations = sub_violations[:n]
     if not gt_violations:
         raise ValueError("No comparable annotation rows found.")
     # Determine evaluable fields from the FIRST ground-truth entry
@@ -354,7 +365,11 @@ def main():
         help="Path to the ground-truth JSON file (default: groundtruth.json).",
     )
     args = parser.parse_args()
-    results = evaluate(args.gt, args.submission)
+    try:
+        results = evaluate(args.gt, args.submission)
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        raise SystemExit(1)
     # Optionally dump results to a JSON file
     out_path = Path(args.submission).with_suffix(".results.json")
     out_path.write_text(json.dumps(results, indent=2), encoding="utf-8")
