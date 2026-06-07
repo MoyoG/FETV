@@ -101,8 +101,9 @@ FETV is a public clip-level dataset for traffic-event and traffic-violation anal
 ## Answer Fields
 
 - `clip_name`: The exported MP4 filename, which links each JSON row to the corresponding clip file. Exported clip names use `XXX_XXX.mp4`, where the first segment is the source-video number and the second segment is the zero-based ordered clip number within that source video.
+- `is_eval_subset`: Optional ground-truth metadata marking the fixed 50% evaluation subset. This field is ignored as a metric and must not be included in challenge submissions.
 - `question_*`: The natural-language question for the corresponding answer field. Challenge submissions should include answer fields only, not question fields.
-- `answer_date`: Date, expressed as `YYYY-MM-DD`.
+- `answer_date`: Date, expressed as `YYYY-MM-DD`. This parameter is evaluated as exact row-level accuracy.
 - `answer_time`: Approximate time of the violation in `HH:MM:SS` format. This parameter is evaluated as correct or incorrect with a 7-second tolerance in each direction from the ground truth.
 - `answer_violation_type`: Violation class. The supported exported labels are `wrong_way`, `jaywalking`, `red_light`, `uturn`, `lane_use_control`, `lane_discipline`, and `no_violation`.
 - `answer_violator_type`: Bus, truck, car, motorcycle, pedestrian, or `na`. The `na` value is used for clips where no violator is present, such as No Violation clips.
@@ -161,9 +162,23 @@ python evaluate.py submission.json --gt groundtruth.json
 
 Detailed scores are written next to the submission as `submission.results.json`.
 
+To score only the predetermined 50% evaluation subset, use `--eval-subset` with a ground-truth file that contains `is_eval_subset` flags:
+
+```bash
+python evaluate.py submission.json --gt groundtruth.json --eval-subset
+```
+
+Subset mode still requires a complete submission with one row for every ground-truth clip. The evaluator validates the full submission first, then filters to rows where ground-truth `is_eval_subset` is true. The subset must contain exactly half of the ground-truth rows.
+
+For older ground-truth files without `is_eval_subset`, pass a static manifest:
+
+```bash
+python evaluate.py submission.json --gt groundtruth.json --eval-subset-file eval_subset_50.json
+```
+
 ### Submission Format
 
-Submissions should be a flat JSON array where each object describes one exported clip. Submit `clip_name` and answer fields only. Do not include the `question_*` fields in challenge submissions.
+Submissions should be a flat JSON array where each object describes one exported clip. Submit `clip_name` and answer fields only. Do not include the `question_*` fields or ground-truth metadata such as `is_eval_subset` in challenge submissions.
 
 ```json
 [
@@ -188,27 +203,27 @@ Submissions should be a flat JSON array where each object describes one exported
 
 ### Ground Truth Format
 
-Ground truth may use the same answer-only structure as submissions. If a full annotation export is used as ground truth, the evaluator ignores `question_*` fields and scores the matching `answer_*` fields.
+Ground truth may use the same answer-only structure as submissions. If a full annotation export is used as ground truth, the evaluator ignores `question_*` fields, ignores metadata such as `is_eval_subset`, and scores the matching `answer_*` fields.
 
 ### Metrics
 
-Categorical answer fields are evaluated with macro-averaged F1. The time field is evaluated as a binary match per row with a 7-second tolerance, then averaged. The description field is evaluated with the average of normalized CIDEr and BERTScore.
+Categorical answer fields are evaluated with macro-averaged F1. The date field is evaluated as exact row-level accuracy. The time field is evaluated as a binary match per row with a 7-second tolerance, then averaged. The description field is evaluated with the average of normalized CIDEr and IDF-weighted BERTScore by default. Use `--no-idf` to run the legacy no-IDF BERTScore behavior.
 
 ```text
-MacroF1 = mean(per-field F1 scores and the time-tolerance score)
-DescriptionScore = (CIDEr_norm + BERTScore) / 2
+MacroF1 = mean(per-field F1 scores, the date accuracy score, and the time-tolerance score)
+DescriptionScore = (CIDEr_norm + BERTScore_IDF) / 2
 FinalScore = (MacroF1 + DescriptionScore) / 2
 ```
 
 Equivalently:
 
 ```text
-FinalScore = 0.25 * CIDEr_norm + 0.25 * BERTScore + 0.5 * MacroF1
+FinalScore = 0.25 * CIDEr_norm + 0.25 * BERTScore_IDF + 0.5 * MacroF1
 ```
 
 ### Output
 
-The result JSON contains one score per evaluated answer field, the `categorical_mean`, and the `final_score`. The `categorical_mean` key averages all categorical macro-F1 scores plus the `answer_time` tolerance score. The `answer_description` field stores the combined description score; CIDEr and BERTScore sub-scores are printed in the terminal during evaluation but are not written as separate JSON keys.
+The result JSON contains one score per evaluated answer field, the `categorical_mean`, the `final_score`, and an `evaluation_subset` metadata object. The `categorical_mean` key averages all categorical macro-F1 scores plus the `answer_date` accuracy score and `answer_time` tolerance score. The `answer_description` field stores the combined description score; CIDEr and BERTScore sub-scores are printed in the terminal during evaluation but are not written as separate JSON keys.
 
 If an invalid `answer_time` value is found, that row is scored as incorrect for time, an `errors` array is added to the result JSON, and the evaluator exits with a nonzero status after writing the result file.
 
@@ -230,7 +245,13 @@ If an invalid `answer_time` value is found, that row is scored as incorrect for 
     "answer_description": 1.0
   },
   "categorical_mean": 0.9444444444444445,
-  "final_score": 0.9722222222222223
+  "final_score": 0.9722222222222223,
+  "evaluation_subset": {
+    "enabled": false,
+    "source": null,
+    "selected_count": 200,
+    "total_count": 200
+  }
 }
 ```
 

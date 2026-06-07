@@ -3,10 +3,11 @@
 Evaluation script for traffic violation detection submissions.
 Compares a submission JSON file against a ground-truth JSON file.
 - All categorical fields are evaluated using macro F1-score.
-- Description fields are evaluated using the average of CIDEr (normalized) and BERTScore.
+- Date fields are evaluated using row-level accuracy.
+- Description fields are evaluated using the average of CIDEr (normalized) and IDF-weighted BERTScore by default.
 - The final score averages the categorical/time mean with the description score.
 Usage:
-    python evaluate.py <submission.json> [--gt groundtruth.json]
+    python evaluate.py <submission.json> [--gt groundtruth.json] [--no-idf] [--eval-subset]
 """
 from __future__ import annotations
 
@@ -86,17 +87,136 @@ def cider_norm(candidates: list[str], references: list[str]) -> float:
 # Helpers
 # ---------------------------------------------------------------------------
 # Fields to skip during evaluation
-SKIP_FIELDS = {"Comment", "start_time", "end_time", "video_id", "clip_name", "clip_export_name"}
+SKIP_FIELDS = {
+    "Comment",
+    "start_time",
+    "end_time",
+    "video_id",
+    "clip_name",
+    "clip_export_name",
+    "is_eval_subset",
+}
 DESCRIPTION_FIELDS = ("description", "answer_description")
+DATE_FIELDS = ("date", "answer_date")
 TIME_FIELDS = ("time", "answer_time")
 TIME_TOLERANCE_SEC = 7
 CLIP_NAME_PATTERN = re.compile(r"^\d{3}_\d{3}\.mp4$")
+DATE_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+EVAL_SUBSET_FIELD = "is_eval_subset"
 
 
 def _load_json(path: str) -> list | dict:
     """Load a JSON file (must be valid JSON with no comments)."""
     with open(path, encoding="utf-8") as f:
         return json.load(f)
+
+
+def _truthy_subset_value(value: object) -> bool:
+    """Return whether a ground-truth subset marker should be treated as selected."""
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return False
+    return str(value).strip().lower() in {"1", "true", "yes", "y", "eval", "subset", "selected"}
+
+
+def _load_subset_clip_names(path: str) -> set[str]:
+    """Load a subset manifest as a unique set of clip names."""
+    data = _load_json(path)
+    if isinstance(data, dict):
+        raw_clip_names = data.get("clip_names")
+    else:
+        raw_clip_names = data
+    if not isinstance(raw_clip_names, list):
+        raise ValueError("Evaluation subset file must be a list or an object with a 'clip_names' list.")
+
+    clip_names: list[str] = []
+    for item in raw_clip_names:
+        if isinstance(item, dict):
+            clip_name = str(item.get("clip_name") or "").strip()
+        else:
+            clip_name = str(item or "").strip()
+        if not clip_name:
+            raise ValueError("Evaluation subset file contains a blank clip name.")
+        clip_names.append(clip_name)
+
+    unique_clip_names = set(clip_names)
+    if len(unique_clip_names) != len(clip_names):
+        raise ValueError("Evaluation subset file contains duplicate clip names.")
+    return unique_clip_names
+
+
+def _expected_eval_subset_count(total_count: int) -> int:
+    """Return the exact 50% subset size, requiring an even total."""
+    if total_count % 2:
+        raise ValueError(
+            f"Evaluation subset requires exactly 50% of rows, but ground truth has odd row count {total_count}."
+        )
+    return total_count // 2
+
+
+def _filter_eval_subset(
+    gt_rows: list[dict],
+    sub_rows: list[dict],
+    subset_file: Optional[str],
+    use_flag_subset: bool,
+) -> tuple[list[dict], list[dict], dict]:
+    """
+    Filter aligned rows to the evaluation subset.
+
+    Full-submission validation must happen before this helper is called.
+    """
+    total_count = len(gt_rows)
+    if not subset_file and not use_flag_subset:
+        return gt_rows, sub_rows, {
+            "enabled": False,
+            "source": None,
+            "selected_count": total_count,
+            "total_count": total_count,
+        }
+
+    expected_count = _expected_eval_subset_count(total_count)
+    if subset_file:
+        subset_clip_names = _load_subset_clip_names(subset_file)
+        if not _has_unique_clip_names(gt_rows):
+            raise ValueError("Evaluation subset file mode requires unique ground-truth clip_name values.")
+        gt_clip_names = {str(row.get("clip_name", "")).strip() for row in gt_rows}
+        missing = sorted(subset_clip_names - gt_clip_names)
+        if missing:
+            preview = ", ".join(missing[:10])
+            suffix = "..." if len(missing) > 10 else ""
+            raise ValueError(
+                f"Evaluation subset file references {len(missing)} clip(s) absent from ground truth: "
+                f"{preview}{suffix}"
+            )
+        selected_pairs = [
+            (gt_row, sub_row)
+            for gt_row, sub_row in zip(gt_rows, sub_rows)
+            if str(gt_row.get("clip_name", "")).strip() in subset_clip_names
+        ]
+        subset_source = str(subset_file)
+    elif use_flag_subset:
+        selected_pairs = [
+            (gt_row, sub_row)
+            for gt_row, sub_row in zip(gt_rows, sub_rows)
+            if _truthy_subset_value(gt_row.get(EVAL_SUBSET_FIELD))
+        ]
+        subset_source = f"ground truth field '{EVAL_SUBSET_FIELD}'"
+    selected_count = len(selected_pairs)
+    if selected_count != expected_count:
+        raise ValueError(
+            f"Evaluation subset must select exactly 50% of rows: expected {expected_count} of {total_count}, "
+            f"got {selected_count} from {subset_source}."
+        )
+    selected_gt = [gt_row for gt_row, _ in selected_pairs]
+    selected_sub = [sub_row for _, sub_row in selected_pairs]
+    print(f"  Evaluation subset: {selected_count}/{total_count} rows ({subset_source})")
+    return selected_gt, selected_sub, {
+        "enabled": True,
+        "source": subset_source,
+        "selected_count": selected_count,
+        "total_count": total_count,
+    }
 
 
 def _warn_on_nonstandard_clip_names(rows: list[dict], label: str) -> None:
@@ -209,29 +329,50 @@ def _time_to_seconds(t: str) -> Optional[float]:
     return h * 3600 + m * 60 + s
 
 
-def _detect_fields(first_violation: dict) -> Tuple[List[str], Optional[str], Optional[str]]:
+def _normalize_date(value: str) -> Optional[str]:
+    """Return a valid YYYY-MM-DD date string, or None for malformed dates."""
+    text = str(value or "").strip()
+    if not DATE_PATTERN.fullmatch(text):
+        return None
+    year, month, day = (int(part) for part in text.split("-"))
+    if not (1 <= month <= 12 and 1 <= day <= 31):
+        return None
+    return f"{year:04d}-{month:02d}-{day:02d}"
+
+
+def _detect_fields(first_violation: dict) -> Tuple[List[str], Optional[str], Optional[str], Optional[str]]:
     """
     From the first violation entry, determine which fields are categorical,
-    which description field is present, and which time field is present.
-    Returns (categorical_fields, description_field, time_field).
+    which description field is present, which date field is present,
+    and which time field is present.
+    Returns (categorical_fields, description_field, date_field, time_field).
     """
     categorical = []
     description_field = None
+    date_field = None
     time_field = None
     for key in first_violation:
         if key in SKIP_FIELDS or key.startswith("question_"):
             continue
         if key in DESCRIPTION_FIELDS and description_field is None:
             description_field = key
+        elif key in DATE_FIELDS and date_field is None:
+            date_field = key
         elif key in TIME_FIELDS and time_field is None:
             time_field = key
         else:
             categorical.append(key)
-    return categorical, description_field, time_field
+    return categorical, description_field, date_field, time_field
 # ---------------------------------------------------------------------------
 # Main evaluation
 # ---------------------------------------------------------------------------
-def evaluate(groundtruth_path: str, submission_path: str) -> dict:
+def evaluate(
+    groundtruth_path: str,
+    submission_path: str,
+    bert_idf: bool = True,
+    eval_subset: bool = False,
+    eval_subset_file: Optional[str] = None,
+) -> dict:
     gt_data = _load_json(groundtruth_path)
     sub_data = _load_json(submission_path)
     gt_violations = _normalize_violations(gt_data)
@@ -251,8 +392,14 @@ def evaluate(groundtruth_path: str, submission_path: str) -> dict:
         )
     if not gt_violations:
         raise ValueError("No comparable annotation rows found.")
+    gt_violations, sub_violations, subset_metadata = _filter_eval_subset(
+        gt_violations,
+        sub_violations,
+        eval_subset_file,
+        eval_subset,
+    )
     # Determine evaluable fields from the FIRST ground-truth entry
-    categorical_fields, description_field, time_field = _detect_fields(gt_violations[0])
+    categorical_fields, description_field, date_field, time_field = _detect_fields(gt_violations[0])
     scores: dict[str, float] = {}
     errors: list[str] = []
     # --- Categorical fields: macro F1 ---
@@ -267,6 +414,33 @@ def evaluate(groundtruth_path: str, submission_path: str) -> dict:
         f1 = f1_score(gt_encoded, sub_encoded, average="macro", zero_division=0)
         scores[field] = float(f1)
         print(f"  {field:30s}  macro-F1 = {f1:.4f}")
+
+    # --- Date field: exact row-level accuracy ---
+    if date_field:
+        date_matches = []
+        for idx, (gt_v, sub_v) in enumerate(zip(gt_violations, sub_violations), start=1):
+            gt_raw = gt_v.get(date_field, "")
+            sub_raw = sub_v.get(date_field, "")
+            gt_date = _normalize_date(gt_raw)
+            sub_date = _normalize_date(sub_raw)
+            if gt_date is not None and sub_date is not None:
+                date_matches.append(1.0 if gt_date == sub_date else 0.0)
+            else:
+                date_matches.append(0.0)
+                clip_name = str(gt_v.get("clip_name") or sub_v.get("clip_name") or f"row {idx}")
+                invalid_parts = []
+                if gt_date is None:
+                    invalid_parts.append(f"ground truth {date_field}={gt_raw!r}")
+                if sub_date is None:
+                    invalid_parts.append(f"submission {date_field}={sub_raw!r}")
+                errors.append(
+                    f"Invalid date value for {clip_name}: "
+                    f"{', '.join(invalid_parts)}. Scored as incorrect."
+                )
+        date_score = float(np.mean(date_matches)) if date_matches else 0.0
+        scores[date_field] = date_score
+        print(f"  {f'{date_field} accuracy':30s}  score = {date_score:.4f}")
+
     # --- Time field: ±7 second tolerance ---
     if time_field:
         time_matches = []
@@ -297,22 +471,23 @@ def evaluate(groundtruth_path: str, submission_path: str) -> dict:
             print(f"ERROR: {error}", file=sys.stderr)
     # --- Description field: avg(CIDEr_norm, BERTScore) ---
     if description_field:
-        gt_descs = [v.get(description_field, "") for v in gt_violations]
-        sub_descs = [v.get(description_field, "") for v in sub_violations]
-        # Filter out pairs where either side is empty
-        paired = [
-            (g, s)
-            for g, s in zip(gt_descs, sub_descs)
-            if g.strip() and s.strip()
-        ]
-        if paired:
-            gt_paired, sub_paired = zip(*paired)
-            gt_paired, sub_paired = list(gt_paired), list(sub_paired)
+        gt_descs = [str(v.get(description_field, "") or "") for v in gt_violations]
+        sub_descs = [str(v.get(description_field, "") or "") for v in sub_violations]
+        # Keep empty pairs in the mean. CIDEr and BERTScore both score empty
+        # candidate/reference strings as 0, so blank submissions are penalized.
+        if gt_descs and sub_descs:
             # CIDEr (normalised)
-            cider_val = cider_norm(sub_paired, gt_paired)
-            # BERTScore (F1)
+            cider_val = cider_norm(sub_descs, gt_descs)
+            # BERTScore (F1). IDF weighting is enabled by default to reduce
+            # credit from common words; use --no-idf for the legacy behavior.
             (P, R, F1_bert), hash_val = bert_score_fn(
-                sub_paired, gt_paired, model_type="microsoft/deberta-xlarge-mnli", lang="en", verbose=False, return_hash=True
+                sub_descs,
+                gt_descs,
+                model_type="microsoft/deberta-xlarge-mnli",
+                lang="en",
+                verbose=False,
+                return_hash=True,
+                idf=bert_idf,
             )
             print("The model's hash is: " + hash_val + "\n")
             bert_val = float(F1_bert.mean())
@@ -322,10 +497,11 @@ def evaluate(groundtruth_path: str, submission_path: str) -> dict:
             bert_val = 0.0
             desc_score = 0.0
         scores[description_field] = desc_score
-        print(f"  {description_field:30s}  CIDEr_norm={cider_val:.4f}  BERTScore={bert_val:.4f}  avg={desc_score:.4f}")
+        bert_label = "BERTScore_IDF" if bert_idf else "BERTScore"
+        print(f"  {description_field:30s}  CIDEr_norm={cider_val:.4f}  {bert_label}={bert_val:.4f}  avg={desc_score:.4f}")
     # --- Final score: avg(mean_categorical, description) ---
     # Include date, time, and all other categorical fields in the categorical mean
-    all_cat_fields = categorical_fields + ([time_field] if time_field else [])
+    all_cat_fields = categorical_fields + ([date_field] if date_field else []) + ([time_field] if time_field else [])
     cat_scores = [scores[f] for f in all_cat_fields if f in scores]
     cat_mean = float(np.mean(cat_scores)) if cat_scores else 0.0
     print(f"\n  {'Categorical Mean':30s}  {cat_mean:.4f}")
@@ -340,6 +516,7 @@ def evaluate(groundtruth_path: str, submission_path: str) -> dict:
         "field_scores": scores,
         "categorical_mean": cat_mean,
         "final_score": final_score,
+        "evaluation_subset": subset_metadata,
     }
     if errors:
         results["errors"] = errors
@@ -364,9 +541,37 @@ def main():
         ),
         help="Path to the ground-truth JSON file (default: groundtruth.json).",
     )
+    parser.add_argument(
+        "--no-idf",
+        action="store_true",
+        help="Disable IDF weighting for BERTScore and use the legacy no-IDF behavior.",
+    )
+    parser.add_argument(
+        "--eval-subset",
+        action="store_true",
+        help=(
+            "Score only the 50% evaluation subset marked by the ground-truth "
+            "is_eval_subset field, while still requiring a complete submission."
+        ),
+    )
+    parser.add_argument(
+        "--eval-subset-file",
+        type=str,
+        default=None,
+        help=(
+            "Score only the 50% evaluation subset listed in this manifest. "
+            "The file may be a JSON list or an object with a clip_names list."
+        ),
+    )
     args = parser.parse_args()
     try:
-        results = evaluate(args.gt, args.submission)
+        results = evaluate(
+            args.gt,
+            args.submission,
+            bert_idf=not args.no_idf,
+            eval_subset=args.eval_subset,
+            eval_subset_file=args.eval_subset_file,
+        )
     except ValueError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         raise SystemExit(1)
