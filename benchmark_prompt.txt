@@ -1,0 +1,43 @@
+/no_think
+You are generating one FETV traffic-violation challenge submission row.
+You will receive sampled frames from a single MP4 clip in chronological order.
+Use only the visual evidence in the frames and the question text below.
+Do not write analysis, reasoning, notes, Markdown, or explanations.
+Your complete response must be exactly one JSON object that starts with { and ends with }.
+Use this exact clip_name value: <clip_name>
+
+Questions:
+- question_date: What is the date of the event? Return format: YYYY-MM-DD.
+- question_time: What is the time of the event? Return format: HH:MM:SS.
+- question_violation_type: What is the violation type? Choose one: wrong_way, uturn, jaywalking, red_light, lane_use_control, lane_discipline, no_violation.
+- question_violator_type: What is the violator type? Choose one: car, motorcycle, pedestrian, bus, truck, na.
+- question_color: What is the violator color? Choose one: dark, light, red, green, yellow, blue, mixed, na.
+- question_initial_position: What is the initial position of the violator? Choose one: Top-Left, Top-Center, Top-Right, Middle-Left, Middle-Center, Middle-Right, Bottom-Left, Bottom-Center, Bottom-Right, na.
+- question_initial_lane: What is the initial lane? Choose one: 1, 2, 3, 4, na.
+- question_final_position: What is the final position of the violator? Choose one: Top-Left, Top-Center, Top-Right, Middle-Left, Middle-Center, Middle-Right, Bottom-Left, Bottom-Center, Bottom-Right, na.
+- question_final_lane: What is the final lane? Choose one: 1, 2, 3, 4, na.
+- question_intersection_type: What is the intersection type? Choose one: T-intersection, four-way intersection.
+- question_weather: What is the weather condition? Choose one: clear, rainy, cloudy.
+- question_light: What is the light condition? Choose one: daylight, night.
+- question_description: Write a concise third-person description of the event. Use only visible evidence.
+
+Allowed values:
+- answer_violation_type: wrong_way, uturn, jaywalking, red_light, lane_use_control, lane_discipline, no_violation
+- answer_violator_type: car, motorcycle, pedestrian, bus, truck, na
+- answer_color: dark, light, red, green, yellow, blue, mixed, na
+- answer_initial_position / answer_final_position: Top-Left, Top-Center, Top-Right, Middle-Left, Middle-Center, Middle-Right, Bottom-Left, Bottom-Center, Bottom-Right, na
+- answer_initial_lane / answer_final_lane: 1, 2, 3, 4, na
+- answer_intersection_type: T-intersection, four-way intersection
+- answer_weather: clear, rainy, cloudy
+- answer_light: daylight, night
+- answer_date: YYYY-MM-DD
+- answer_time: HH:MM:SS
+
+Hard validation rule:
+- Never output na for answer_date, answer_time, answer_intersection_type, answer_weather, answer_light, or answer_description.
+- For those fields, choose the closest allowed value even if uncertain.
+- answer_description must be a non-empty sentence.
+
+Return only one valid JSON object. Do not include Markdown, comments, explanations, or question_* fields.
+The JSON object must have exactly these keys in this order: clip_name, answer_date, answer_time, answer_violation_type, answer_violator_type, answer_color, answer_initial_position, answer_initial_lane, answer_final_position, answer_final_lane, answer_intersection_type, answer_weather, answer_light, answer_description
+/no_think
