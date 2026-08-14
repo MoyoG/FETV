@@ -263,11 +263,18 @@ If an invalid `answer_time` value is found, that row is scored as incorrect for 
 
 # Citation
 ```
-@InProceedings{AICity26Paper22,
-  author    = {Ahmed Abduljawad and Mohanrasu S S and Nadeem Shahid Shaik and Ming-Ching Chang and Jun-Wei Hsieh and Munkhjargal Gochoo},
-  title     = {FETV: Traffic Violation Report Generation from Fisheye Camera Systems},
-  booktitle = {ECCV Workshops},
+@InProceedings{Abduljawad2026FETV,
+  author    = {Abduljawad, Ahmed and
+               Mohanrasu, S. S. and
+               Shaik, Nadeem Shahid and
+               Chang, Ming-Ching and
+               Hsieh, Jun-Wei and
+               Gochoo, Munkhjargal},
+  title     = {{FETV}: Traffic Violation Report Generation
+               from Fisheye Camera Systems},
+  booktitle = {Computer Vision -- ECCV 2026 Workshops},
   year      = {2026},
-  address   = {Malm{\"o}, Sweden},
+  month     = sep,
+  note      = {AI City Challenge Workshop}
 }
 ```
