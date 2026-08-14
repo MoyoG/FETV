@@ -260,3 +260,14 @@ If an invalid `answer_time` value is found, that row is scored as incorrect for 
 - Ensure submission files are valid JSON: `python -m json.tool submission.json > /dev/null`.
 - Keep `clip_name` values unchanged from the exported MP4 files.
 - If BERTScore fails on the first run, check network access and available disk space for the model download.
+
+# Citation
+```
+@InProceedings{AICity26Paper22,
+  author    = {Ahmed Abduljawad and Mohanrasu S S and Nadeem Shahid Shaik and Ming-Ching Chang and Jun-Wei Hsieh and Munkhjargal Gochoo},
+  title     = {FETV: Traffic Violation Report Generation from Fisheye Camera Systems},
+  booktitle = {ECCV Workshops},
+  year      = {2026},
+  address   = {Malm{\"o}, Sweden},
+}
+```
